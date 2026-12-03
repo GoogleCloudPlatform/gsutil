@@ -229,3 +229,69 @@ class TestBotoTranslationSerialization(testcase.GsUtilUnitTestCase):
         translator.GetObjectMedia('b', 'obj', io.BytesIO(),
                                   serialization_data=payload)
     self.assertEqual(_REDUCE_CALLED, [])
+
+  def test_invalid_generation_version_id_and_sizes_rejected(self):
+    gs_translator = self._CreateTranslator('gs', BucketStorageUri)
+    bad_gs_generations = ['123&acl', '123?x=1', 'abc', -1, True, ['123']]
+    for bad_gen in bad_gs_generations:
+      payload = json.dumps({
+          'url': _EncodeKeyPayload({
+              'bucket': 'b', 'name': 'obj', 'size': 10, 'generation': bad_gen,
+          }),
+          'total_size': 10,
+      })
+      with self.assertRaises(ArgumentException):
+        gs_translator.GetObjectMedia('b', 'obj', io.BytesIO(),
+                                     serialization_data=payload)
+
+    gs_mismatch = json.dumps({
+        'url': _EncodeKeyPayload({
+            'bucket': 'b', 'name': 'obj', 'size': 10, 'generation': '222',
+        }),
+        'total_size': 10,
+    })
+    with self.assertRaises(ArgumentException):
+      gs_translator.GetObjectMedia('b', 'obj', io.BytesIO(), generation='111',
+                                   serialization_data=gs_mismatch)
+
+    s3_translator = self._CreateTranslator('s3', BucketStorageUri)
+    bad_s3_versions = ['v1&acl', 'v1?x=1', 'v1#frag', 'v1 v2', 'v1\n', 123]
+    for bad_ver in bad_s3_versions:
+      payload = json.dumps({
+          'url': _EncodeKeyPayload({
+              'bucket': 'b', 'name': 'obj', 'size': 10, 'version_id': bad_ver,
+          }),
+          'total_size': 10,
+      })
+      with self.assertRaises(ArgumentException):
+        s3_translator.GetObjectMedia('b', 'obj', io.BytesIO(),
+                                     serialization_data=payload)
+
+    s3_mismatch = json.dumps({
+        'url': _EncodeKeyPayload({
+            'bucket': 'b', 'name': 'obj', 'size': 10, 'version_id': 'v2',
+        }),
+        'total_size': 10,
+    })
+    with self.assertRaises(ArgumentException):
+      s3_translator.GetObjectMedia('b', 'obj', io.BytesIO(), generation='v1',
+                                   serialization_data=s3_mismatch)
+
+    valid_url = _EncodeKeyPayload({'bucket': 'b', 'name': 'obj', 'size': 10})
+    bad_sizes = [-1, True, False, '10', {}, float('inf'), float('nan')]
+    for bad_size in bad_sizes:
+      bad_total_payload = json.dumps({
+          'url': valid_url, 'total_size': bad_size,
+      })
+      with self.assertRaises(ArgumentException):
+        gs_translator.GetObjectMedia('b', 'obj', io.BytesIO(),
+                                     serialization_data=bad_total_payload)
+      bad_key_size_payload = json.dumps({
+          'url': _EncodeKeyPayload({
+              'bucket': 'b', 'name': 'obj', 'size': bad_size,
+          }),
+          'total_size': 10,
+      })
+      with self.assertRaises(ArgumentException):
+        gs_translator.GetObjectMedia('b', 'obj', io.BytesIO(),
+                                     serialization_data=bad_key_size_payload)
