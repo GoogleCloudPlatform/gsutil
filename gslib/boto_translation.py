@@ -20,12 +20,10 @@ from __future__ import division
 from __future__ import unicode_literals
 
 import base64
-import binascii
 import datetime
 import errno
 import json
 import os
-import pickle
 import random
 import re
 import socket
@@ -44,6 +42,7 @@ from boto import config
 from boto import handler
 from boto.gs.cors import Cors
 from boto.gs.lifecycle import LifecycleConfig
+from boto.s3.bucket import Bucket as S3Bucket
 from boto.s3.cors import CORSConfiguration as S3Cors
 from boto.s3.deletemarker import DeleteMarker
 from boto.s3.lifecycle import Lifecycle as S3Lifecycle
@@ -210,7 +209,7 @@ class BotoTranslation(CloudApi):
                 the provider argument and use this one instead.
       credentials: Unused.
       debug: Debug level for the API implementation (0..3).
-      http_headers (dict|None): Arbitrary headers to be included in every request. 
+      http_headers (dict|None): Arbitrary headers to be included in every request.
       trace_token: Unused in this subclass.
       perf_trace_token: Performance trace token to use when making API calls
           ('gs' provider only).
@@ -529,6 +528,151 @@ class BotoTranslation(CloudApi):
     """
     return lambda: digester_object
 
+  def _SerializeBotoKey(self, key):
+    """Serializes primitive boto Key fields into a URL-safe base64 JSON string.
+
+    Only primitive JSON-serializable attributes (bucket, name, size, generation,
+    version_id) are stored in mediaLink. URL-safe base64 encoding keeps the value
+    safe when GetDownloadSerializationData appends query params such as
+    userProject.
+    """
+    generation = getattr(key, 'generation', None)
+    if isinstance(generation, six.binary_type):
+      generation = six.ensure_text(generation)
+    version_id = getattr(key, 'version_id', None)
+    if isinstance(version_id, six.binary_type):
+      version_id = six.ensure_text(version_id)
+    payload = json.dumps({
+        'bucket': key.bucket.name,
+        'name': key.name,
+        'size': getattr(key, 'size', None),
+        'generation': generation,
+        'version_id': version_id,
+    }).encode(UTF8)
+    return base64.urlsafe_b64encode(payload).decode('ascii')
+
+  def _ValidateNonNegativeInt(self, value, field_name):
+    """Validates that an optional integer field is a non-negative non-bool."""
+    if value is None:
+      return
+    if (not isinstance(value, six.integer_types) or
+        isinstance(value, bool) or value < 0):
+      raise ArgumentException(
+          'Invalid serialization_data: invalid %s.' % field_name)
+
+  def _ValidateGsGeneration(self, value):
+    """Validates that a GCS generation is a non-negative int or digit string."""
+    if isinstance(value, bool):
+      raise ArgumentException('Invalid serialization_data: invalid generation.')
+    if isinstance(value, six.integer_types) and value >= 0:
+      return
+    if isinstance(value, six.string_types) and re.match(r'^[0-9]+\Z', value):
+      return
+    raise ArgumentException('Invalid serialization_data: invalid generation.')
+
+  def _ValidateS3VersionId(self, value):
+    """Validates that an S3 version_id has no URI delimiters or control chars."""
+    if (not isinstance(value, six.string_types) or not value or
+        any(c in value for c in '&?#') or
+        any(ord(c) <= 0x20 or ord(c) == 0x7f for c in value)):
+      raise ArgumentException('Invalid serialization_data: invalid version_id.')
+
+  def _ParseSerializationData(self,
+                              serialization_data,
+                              bucket_name=None,
+                              object_name=None,
+                              generation=None):
+    """Parses primitive Key fields from serialization_data and rebuilds a Key.
+
+    Decodes the URL-safe base64 JSON payload of primitive fields produced by
+    _SerializeBotoKey, validates the fields against the requested arguments,
+    and reconstructs the boto Key locally without an extra HTTP metadata call.
+    """
+    try:
+      serialization_dict = json.loads(six.ensure_text(serialization_data))
+      encoded_key = serialization_dict['url'].split('?', 1)[0]
+      key_data = json.loads(
+          base64.urlsafe_b64decode(
+              six.ensure_binary(encoded_key)).decode(UTF8))
+    except (AttributeError, KeyError, TypeError, ValueError) as e:
+      raise ArgumentException('Invalid serialization_data: %s' % e)
+
+    if (not isinstance(key_data, dict) or
+        not isinstance(key_data.get('bucket'), six.string_types) or
+        not key_data.get('bucket') or
+        not isinstance(key_data.get('name'), six.string_types) or
+        not key_data.get('name')):
+      raise ArgumentException(
+          'Invalid serialization_data: expected bucket and name strings.')
+
+    key_bucket_name = key_data['bucket']
+    key_object_name = key_data['name']
+    if bucket_name is not None and key_bucket_name != bucket_name:
+      raise ArgumentException(
+          'Serialization data bucket (%s) does not match requested bucket (%s).'
+          % (key_bucket_name, bucket_name))
+    if object_name is not None and key_object_name != object_name:
+      raise ArgumentException(
+          'Serialization data object (%s) does not match requested object (%s).'
+          % (key_object_name, object_name))
+
+    total_size = serialization_dict.get('total_size')
+    self._ValidateNonNegativeInt(total_size, 'total_size')
+    key_size = key_data.get('size')
+    self._ValidateNonNegativeInt(key_size, 'size')
+
+    key_generation = key_data.get('generation')
+    key_version_id = key_data.get('version_id')
+    if self.provider == 'gs':
+      if key_generation is None or key_generation == '':
+        key_generation = generation
+      else:
+        self._ValidateGsGeneration(key_generation)
+        if (generation is not None and
+            six.text_type(key_generation) != six.text_type(generation)):
+          raise ArgumentException(
+              'Serialization data generation (%s) does not match requested '
+              'generation (%s).' % (key_generation, generation))
+    elif self.provider == 's3':
+      if key_version_id is None or key_version_id == '':
+        key_version_id = generation
+      else:
+        self._ValidateS3VersionId(key_version_id)
+        if (generation is not None and
+            key_version_id != six.text_type(generation)):
+          raise ArgumentException(
+              'Serialization data version_id (%s) does not match requested '
+              'version_id (%s).' % (key_version_id, generation))
+    effective_generation = (
+        key_generation if self.provider == 'gs' else key_version_id)
+
+    try:
+      bucket = self._StorageUriForBucket(key_bucket_name).get_bucket(
+          validate=False)
+      # Real GSBucket and S3Bucket subclasses use new_key() to avoid an extra
+      # HTTP HEAD call, whereas MockBucket stores object bytes on its
+      # in-memory MockKey and MockBucket.new_key() would overwrite it.
+      if isinstance(bucket, S3Bucket):
+        key = bucket.new_key(key_object_name)
+        if key_size is not None:
+          key.size = key_size
+        if self.provider == 'gs' and key_generation is not None:
+          key.generation = key_generation
+        elif self.provider == 's3' and key_version_id is not None:
+          key.version_id = key_version_id
+      else:
+        key = bucket.get_key(key_object_name)
+        if not key:
+          raise CreateObjectNotFoundException(
+              '404', self.provider, key_bucket_name, key_object_name,
+              generation=effective_generation)
+    except TRANSLATABLE_BOTO_EXCEPTIONS as e:
+      self._TranslateExceptionAndRaise(
+          e, bucket_name=key_bucket_name, object_name=key_object_name,
+          generation=effective_generation)
+
+    return key, total_size or 0
+
   def GetObjectMedia(self,
                      bucket_name,
                      object_name,
@@ -558,11 +702,16 @@ class BotoTranslation(CloudApi):
       headers['range'] = 'bytes=%s' % (start_byte)
 
     # Since in most cases we already made a call to get the object metadata,
-    # here we avoid an extra HTTP call by unpickling the key.  This is coupled
-    # with the implementation in _BotoKeyToObject.
+    # here we avoid an extra HTTP call by reconstructing the key from
+    # JSON-serialized primitive attributes. This is coupled with the
+    # implementation in _BotoKeyToObject.
+    total_size = object_size or 0
     if serialization_data:
-      serialization_dict = json.loads(serialization_data)
-      key = pickle.loads(binascii.a2b_base64(serialization_dict['url']))
+      key, total_size = self._ParseSerializationData(
+          serialization_data,
+          bucket_name=bucket_name,
+          object_name=object_name,
+          generation=generation)
       if self.provider == 'gs':
         _AddCustomEndpointToKey(key)
     else:
@@ -574,10 +723,6 @@ class BotoTranslation(CloudApi):
         hash_algs[alg] = self._CurryDigester(digesters[alg])
     else:
       hash_algs = {}
-
-    total_size = object_size or 0
-    if serialization_data:
-      total_size = json.loads(serialization_data)['total_size']
 
     if total_size:
       num_progress_callbacks = max(
@@ -1569,12 +1714,11 @@ class BotoTranslation(CloudApi):
             'Non-MD5 etag (%s) present for key %s, data integrity checks are '
             'not possible.', key.etag, key)
 
-    # Serialize the boto key in the media link if it is requested.  This
-    # way we can later access the key without adding an HTTP call.
+    # Serialize primitive boto key fields in the media link if requested so we
+    # can reconstruct the key later without an extra HTTP call.
     media_link = None
     if not fields or 'mediaLink' in fields:
-      media_link = binascii.b2a_base64(
-          pickle.dumps(key, pickle.HIGHEST_PROTOCOL))
+      media_link = self._SerializeBotoKey(key)
     size = None
     if not fields or 'size' in fields:
       size = key.size or 0
