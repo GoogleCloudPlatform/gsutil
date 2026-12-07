@@ -455,6 +455,15 @@ def main():
           'instead of gsutil. Please refer to migration guide '
           '(https://docs.cloud.google.com/storage/docs/gsutil-transition-to-gcloud) '
           'for assistance.\n')
+      sys.stderr.write(
+          'Action Required: After March 2027, gsutil will no longer be '
+          'included in the default Google Cloud CLI installation package. We '
+          'strongly recommend migrating your scripts and workloads to gcloud '
+          'storage '
+          '(https://docs.cloud.google.com/storage/docs/gsutil-transition-to-gcloud).'
+          ' If you wish to continue using gsutil, you will need to install it '
+          'separately via PyPI '
+          '(https://docs.cloud.google.com/storage/docs/gsutil_install).\n')
 
     return _RunNamedCommandAndHandleExceptions(
         command_runner,

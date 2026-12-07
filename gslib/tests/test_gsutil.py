@@ -61,9 +61,25 @@ class TestGsUtil(testcase.GsUtilIntegrationTestCase):
 
 
 class TestGsUtilBanner(testcase.GsUtilIntegrationTestCase):
-  """Integration tests for the deprecation banner."""
+  """Integration tests for the deprecation and unbundling banners."""
 
-  BANNER_TEXT = 'Google recommends using Gcloud storage CLI'
+  BANNER_TEXT = (
+      'Google recommends using Gcloud storage CLI '
+      '(https://docs.cloud.google.com/storage/docs/'
+      'discover-object-storage-gcloud) '
+      'instead of gsutil. Please refer to migration guide '
+      '(https://docs.cloud.google.com/storage/docs/'
+      'gsutil-transition-to-gcloud) '
+      'for assistance.')
+  UNBUNDLING_BANNER_TEXT = (
+      'Action Required: After March 2027, gsutil will no longer be '
+      'included in the default Google Cloud CLI installation package. We '
+      'strongly recommend migrating your scripts and workloads to gcloud '
+      'storage '
+      '(https://docs.cloud.google.com/storage/docs/gsutil-transition-to-gcloud).'
+      ' If you wish to continue using gsutil, you will need to install it '
+      'separately via PyPI '
+      '(https://docs.cloud.google.com/storage/docs/gsutil_install).')
 
   def test_banner_displayed_forced(self):
     # Tests require forcing the banner because subprocess execution is non-interactive.
@@ -71,11 +87,13 @@ class TestGsUtilBanner(testcase.GsUtilIntegrationTestCase):
                             return_stderr=True,
                             env_vars={'GSUTIL_TEST_FORCE_BANNER': 'true'})
     self.assertIn(self.BANNER_TEXT, stderr)
+    self.assertIn(self.UNBUNDLING_BANNER_TEXT, stderr)
 
   def test_banner_hidden_non_interactive_default(self):
     # Verify banner is HIDDEN by default in non-interactive (script) usage.
     stderr = self.RunGsUtil(['version'], return_stderr=True)
     self.assertNotIn(self.BANNER_TEXT, stderr)
+    self.assertNotIn(self.UNBUNDLING_BANNER_TEXT, stderr)
 
   def test_banner_suppressed_quiet(self):
     # Even if forced, -q should suppress it.
@@ -83,6 +101,7 @@ class TestGsUtilBanner(testcase.GsUtilIntegrationTestCase):
                             return_stderr=True,
                             env_vars={'GSUTIL_TEST_FORCE_BANNER': 'true'})
     self.assertNotIn(self.BANNER_TEXT, stderr)
+    self.assertNotIn(self.UNBUNDLING_BANNER_TEXT, stderr)
 
   def test_banner_suppressed_env_var_true(self):
     # Even if forced for testing, GSUTIL_NO_BANNER=true takes precedence.
@@ -93,6 +112,7 @@ class TestGsUtilBanner(testcase.GsUtilIntegrationTestCase):
                                 'GSUTIL_NO_BANNER': 'true'
                             })
     self.assertNotIn(self.BANNER_TEXT, stderr)
+    self.assertNotIn(self.UNBUNDLING_BANNER_TEXT, stderr)
 
   def test_banner_suppressed_env_var_1(self):
     stderr = self.RunGsUtil(['version'],
@@ -102,6 +122,7 @@ class TestGsUtilBanner(testcase.GsUtilIntegrationTestCase):
                                 'GSUTIL_NO_BANNER': '1'
                             })
     self.assertNotIn(self.BANNER_TEXT, stderr)
+    self.assertNotIn(self.UNBUNDLING_BANNER_TEXT, stderr)
 
   def test_banner_displayed_env_var_false(self):
     # GSUTIL_NO_BANNER=false should allow banner if interactive/forced.
@@ -112,6 +133,7 @@ class TestGsUtilBanner(testcase.GsUtilIntegrationTestCase):
                                 'GSUTIL_NO_BANNER': 'false'
                             })
     self.assertIn(self.BANNER_TEXT, stderr)
+    self.assertIn(self.UNBUNDLING_BANNER_TEXT, stderr)
 
   def test_banner_displayed_on_failure(self):
     # Command failure (exit code 1) shouldn't prevent banner display
@@ -122,6 +144,7 @@ class TestGsUtilBanner(testcase.GsUtilIntegrationTestCase):
         expected_status=1,
         env_vars={'GSUTIL_TEST_FORCE_BANNER': 'true'})
     self.assertIn(self.BANNER_TEXT, stderr)
+    self.assertIn(self.UNBUNDLING_BANNER_TEXT, stderr)
 
   def get_terminal_output(self, master_fd, slave_fd, env, cmd):
     proc = subprocess.Popen([sys.executable] + cmd,
@@ -167,6 +190,7 @@ class TestGsUtilBanner(testcase.GsUtilIntegrationTestCase):
       output = self.get_terminal_output(master_fd=master_fd, slave_fd=slave_fd, env=env, cmd=cmd)
       output_str = output.decode('utf-8', 'ignore')
       self.assertIn(self.BANNER_TEXT, output_str)
+      self.assertIn(self.UNBUNDLING_BANNER_TEXT, output_str)
     finally:
       os.close(master_fd)
       os.close(slave_fd)
@@ -186,6 +210,7 @@ class TestGsUtilBanner(testcase.GsUtilIntegrationTestCase):
       output = self.get_terminal_output(master_fd=master_fd, slave_fd=slave_fd, env=env, cmd=cmd)
       output_str = output.decode('utf-8', 'ignore')
       self.assertNotIn(self.BANNER_TEXT, output_str)
+      self.assertNotIn(self.UNBUNDLING_BANNER_TEXT, output_str)
     finally:
       os.close(master_fd)
       os.close(slave_fd)
@@ -204,6 +229,7 @@ class TestGsUtilBanner(testcase.GsUtilIntegrationTestCase):
       output = self.get_terminal_output(master_fd=master_fd, slave_fd=slave_fd, env=env, cmd=cmd)
       output_str = output.decode('utf-8', 'ignore')
       self.assertNotIn(self.BANNER_TEXT, output_str)
+      self.assertNotIn(self.UNBUNDLING_BANNER_TEXT, output_str)
     finally:
       os.close(master_fd)
       os.close(slave_fd)
