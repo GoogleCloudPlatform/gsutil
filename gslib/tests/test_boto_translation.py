@@ -39,6 +39,7 @@ from gslib.boto_translation import BotoTranslation
 from gslib.cloud_api import ArgumentException
 from gslib.cloud_api import CloudApi
 from gslib.tests import testcase
+from gslib.tests.util import GenerationFromURI as urigen
 from gslib.tests.util import GSMockBucketStorageUri
 from gslib.utils.cloud_api_helper import GetDownloadSerializationData
 
@@ -295,3 +296,86 @@ class TestBotoTranslationSerialization(testcase.GsUtilUnitTestCase):
       with self.assertRaises(ArgumentException):
         gs_translator.GetObjectMedia('b', 'obj', io.BytesIO(),
                                      serialization_data=bad_key_size_payload)
+
+
+class TestBotoTranslationIntegration(testcase.GsUtilIntegrationTestCase):
+  """Integration tests for XML key serialization in BotoTranslation."""
+
+  def test_xml_serialized_download_one_shot_and_resumable(self):
+    contents = b'xml serialization e2e payload ' * 64
+    bucket_uri = self.CreateBucket()
+    obj_uri = self.CreateObject(bucket_uri=bucket_uri,
+                                object_name='sample.bin',
+                                contents=contents)
+
+    obj_metadata = self.xml_api.GetObjectMetadata(
+        bucket_uri.bucket_name,
+        obj_uri.object_name,
+        fields=['bucket', 'name', 'size', 'generation', 'mediaLink'],
+    )
+    serialization_data = GetDownloadSerializationData(obj_metadata)
+
+    one_shot_stream = io.BytesIO()
+    self.xml_api.GetObjectMedia(
+        bucket_uri.bucket_name,
+        obj_uri.object_name,
+        one_shot_stream,
+        download_strategy=CloudApi.DownloadStrategy.ONE_SHOT,
+        serialization_data=serialization_data,
+    )
+    self.assertEqual(one_shot_stream.getvalue(), contents)
+
+    resumable_stream = io.BytesIO()
+    self.xml_api.GetObjectMedia(
+        bucket_uri.bucket_name,
+        obj_uri.object_name,
+        resumable_stream,
+        start_byte=0,
+        end_byte=len(contents) - 1,
+        download_strategy=CloudApi.DownloadStrategy.RESUMABLE,
+        serialization_data=serialization_data,
+    )
+    self.assertEqual(resumable_stream.getvalue(), contents)
+
+    del _REDUCE_CALLED[:]
+    legacy_blob = binascii.b2a_base64(
+        pickle.dumps(_SentinelPayload(), pickle.HIGHEST_PROTOCOL))
+    if six.PY3:
+      legacy_blob = legacy_blob.decode('ascii')
+    pickled_payload = json.dumps({'url': legacy_blob, 'total_size': 0})
+    with self.assertRaises(ArgumentException):
+      self.xml_api.GetObjectMedia(
+          bucket_uri.bucket_name,
+          obj_uri.object_name,
+          io.BytesIO(),
+          serialization_data=pickled_payload,
+      )
+    self.assertEqual(_REDUCE_CALLED, [])
+
+  def test_xml_serialized_download_versioned_object(self):
+    bucket_uri = self.CreateVersionedBucket()
+    uri1 = self.CreateObject(bucket_uri=bucket_uri,
+                             object_name='ver.txt',
+                             contents=b'version-one',
+                             gs_idempotent_generation=0)
+    self.CreateObject(bucket_uri=bucket_uri,
+                      object_name='ver.txt',
+                      contents=b'version-two',
+                      gs_idempotent_generation=urigen(uri1))
+
+    v1_metadata = self.xml_api.GetObjectMetadata(
+        bucket_uri.bucket_name,
+        'ver.txt',
+        generation=urigen(uri1),
+        fields=['bucket', 'name', 'size', 'generation', 'mediaLink'],
+    )
+    v1_serialization_data = GetDownloadSerializationData(v1_metadata)
+
+    out_stream = io.BytesIO()
+    self.xml_api.GetObjectMedia(
+        bucket_uri.bucket_name,
+        'ver.txt',
+        out_stream,
+        serialization_data=v1_serialization_data,
+    )
+    self.assertEqual(out_stream.getvalue(), b'version-one')
