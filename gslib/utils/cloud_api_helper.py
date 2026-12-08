@@ -57,7 +57,8 @@ def GetDownloadSerializationData(src_obj_metadata,
     total_size: Total object size.
     url: Implementation-specific field used for saving a metadata get call.
          For JSON, this the download URL of the object.
-         For XML, this is a pickled boto key.
+         For XML, this is a URL-safe base64-encoded JSON string of primitive
+         boto key fields.
     user_project: Project to be billed to, added as query param.
 
   Args:
