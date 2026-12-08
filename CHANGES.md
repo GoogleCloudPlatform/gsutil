@@ -1,3 +1,9 @@
+Release 5.39 (release date: 2026-12-08)
+======================================
+Other Changes
+------------------
+- Added a banner notifying users that gsutil will no longer be included in the default Google Cloud CLI installation package after March 2027.
+
 Release 5.38 (release date: 2026-10-21)
 ======================================
 Bug Fixes
